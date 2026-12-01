@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.SeqAlarm" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.SeqAlarm.Alert" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowShowWallpaper">false</item>
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>
