@@ -30,8 +30,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sanx.seqalarm.data.BuiltInTemplates
 import com.sanx.seqalarm.domain.DurationFormatter
 import com.sanx.seqalarm.model.ReminderPlan
 import com.sanx.seqalarm.ui.theme.LocalSeqAlarmExtras
@@ -47,7 +49,8 @@ fun PlansSheet(
     onEditPlan: (ReminderPlan) -> Unit,
     onDuplicatePlan: (ReminderPlan) -> Unit,
     onDeletePlan: (ReminderPlan) -> Unit,
-    onCreateNewPlan: () -> Unit
+    onCreateNewPlan: () -> Unit,
+    onAddFromTemplate: (ReminderPlan) -> Unit
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -167,6 +170,74 @@ fun PlansSheet(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                item(key = "templates_header") {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "内置场景模板库（点击一键添加）",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                items(BuiltInTemplates.all, key = { it.id }) { tpl ->
+                    val tplPreview = tpl.steps.joinToString(" → ") {
+                        DurationFormatter.formatShortChip(it.durationMinutes)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                        border = BorderStroke(1.dp, LocalSeqAlarmExtras.current.cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isLockedByActiveRun) {
+                                onAddFromTemplate(tpl)
+                                onDismiss()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = tpl.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = tpl.dismissMode.displayName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "$tplPreview（共 ${DurationFormatter.formatMinutes(tpl.totalMinutes)}）",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "添加模板",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 }

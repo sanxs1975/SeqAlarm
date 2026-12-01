@@ -4,10 +4,18 @@ import kotlinx.serialization.Serializable
 import java.util.UUID
 
 @Serializable
+enum class DismissMode(val displayName: String, val subtitle: String) {
+    ONE_TAP("一键确认", "点击「知道了」立即停铃"),
+    SLIDE_TO_DISMISS("滑动防误触", "向右滑动滑块确认完成"),
+    CHECKLIST_FIRST("先勾行动备注", "勾选本段行动备注后解锁确认")
+}
+
+@Serializable
 data class IntervalStep(
     val id: String = UUID.randomUUID().toString(),
     val durationMinutes: Int,
-    val label: String = ""
+    val label: String = "",
+    val actionNote: String = ""
 )
 
 @Serializable
@@ -15,7 +23,10 @@ data class ReminderPlan(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val steps: List<IntervalStep>,
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val category: String = "CUSTOM",
+    val dismissMode: DismissMode = DismissMode.ONE_TAP,
+    val antiForgetIntervalMinutesOverride: Int? = null
 ) {
     val totalMinutes: Int
         get() = steps.sumOf { it.durationMinutes }
@@ -40,7 +51,9 @@ data class ActiveRunState(
     val remainingMsWhenPaused: Long = 0L,
     val completedStepTimesMs: Map<Int, Long> = emptyMap(),
     val waitingSinceMs: Long = 0L,
-    val antiForgetCount: Int = 0
+    val antiForgetCount: Int = 0,
+    val ringStartedMs: Long = 0L,
+    val nextAntiForgetAtMs: Long = 0L
 )
 
 @Serializable
@@ -66,5 +79,7 @@ data class AppSettings(
     val rampUpVolume: Boolean = true,
     val vibrateEnabled: Boolean = true,
     val antiForgetEnabled: Boolean = true,
-    val antiForgetIntervalMinutes: Int = 15
+    val antiForgetIntervalMinutes: Int = 15,
+    val maxAntiForgetCount: Int = 5,
+    val maxRingingMinutes: Int = 3
 )

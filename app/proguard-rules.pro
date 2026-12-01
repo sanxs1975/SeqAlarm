@@ -17,5 +17,6 @@
 }
 
 -keep class com.sanx.seqalarm.alarm.** { *; }
+-keep class com.sanx.seqalarm.widget.** { *; }
 -keep class com.sanx.seqalarm.ui.AlarmAlertActivity { *; }
 -keep class com.sanx.seqalarm.ui.MainActivity { *; }

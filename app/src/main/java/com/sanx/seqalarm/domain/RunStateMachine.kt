@@ -22,7 +22,9 @@ object RunStateMachine {
             remainingMsWhenPaused = 0L,
             completedStepTimesMs = emptyMap(),
             waitingSinceMs = 0L,
-            antiForgetCount = 0
+            antiForgetCount = 0,
+            ringStartedMs = 0L,
+            nextAntiForgetAtMs = 0L
         )
     }
 
@@ -46,11 +48,36 @@ object RunStateMachine {
         )
     }
 
-    fun onAlarmTriggered(state: ActiveRunState): ActiveRunState {
+    fun extendCurrentStep(state: ActiveRunState, deltaMs: Long, nowMs: Long): ActiveRunState {
+        return when (state.status) {
+            RunStatus.RUNNING -> {
+                val base = maxOf(state.stepEndTimeMs, nowMs)
+                state.copy(stepEndTimeMs = (base + deltaMs).coerceAtLeast(nowMs + 1_000L))
+            }
+            RunStatus.PAUSED_MANUAL -> {
+                state.copy(remainingMsWhenPaused = (state.remainingMsWhenPaused + deltaMs).coerceAtLeast(1_000L))
+            }
+            else -> state
+        }
+    }
+
+    fun snoozeRinging(state: ActiveRunState, deltaMs: Long, nowMs: Long): ActiveRunState {
+        if (state.status != RunStatus.RINGING) return state
+        return state.copy(
+            status = RunStatus.RUNNING,
+            stepEndTimeMs = nowMs + deltaMs.coerceAtLeast(1_000L),
+            ringStartedMs = 0L
+        )
+    }
+
+    fun onAlarmTriggered(state: ActiveRunState, nowMs: Long = System.currentTimeMillis()): ActiveRunState {
         if (state.status != RunStatus.RUNNING && state.status != RunStatus.PAUSED_MANUAL) {
             return state
         }
-        return state.copy(status = RunStatus.RINGING)
+        return state.copy(
+            status = RunStatus.RINGING,
+            ringStartedMs = nowMs
+        )
     }
 
     fun acknowledgeAlarm(
@@ -70,7 +97,9 @@ object RunStateMachine {
                 remainingMsWhenPaused = 0L,
                 completedStepTimesMs = updatedCompleted,
                 waitingSinceMs = 0L,
-                antiForgetCount = 0
+                antiForgetCount = 0,
+                ringStartedMs = 0L,
+                nextAntiForgetAtMs = 0L
             )
         } else {
             state.copy(
@@ -79,7 +108,9 @@ object RunStateMachine {
                 remainingMsWhenPaused = 0L,
                 completedStepTimesMs = updatedCompleted,
                 waitingSinceMs = nowMs,
-                antiForgetCount = 0
+                antiForgetCount = 0,
+                ringStartedMs = 0L,
+                nextAntiForgetAtMs = 0L
             )
         }
     }
@@ -96,7 +127,9 @@ object RunStateMachine {
                 status = RunStatus.COMPLETED,
                 stepEndTimeMs = 0L,
                 waitingSinceMs = 0L,
-                antiForgetCount = 0
+                antiForgetCount = 0,
+                ringStartedMs = 0L,
+                nextAntiForgetAtMs = 0L
             )
         }
         val nextDurationMs = plan.steps[nextIndex].durationMinutes.coerceAtLeast(1) * 60_000L
@@ -106,7 +139,9 @@ object RunStateMachine {
             stepEndTimeMs = nowMs + nextDurationMs,
             remainingMsWhenPaused = 0L,
             waitingSinceMs = 0L,
-            antiForgetCount = 0
+            antiForgetCount = 0,
+            ringStartedMs = 0L,
+            nextAntiForgetAtMs = 0L
         )
     }
 
@@ -117,9 +152,17 @@ object RunStateMachine {
         )
     }
 
+    fun effectiveAntiForgetIntervalMinutes(plan: ReminderPlan?, settings: AppSettings): Int {
+        return (plan?.antiForgetIntervalMinutesOverride ?: settings.antiForgetIntervalMinutes).coerceAtLeast(1)
+    }
+
     fun computeNextAntiForgetTrigger(settings: AppSettings, nowMs: Long): Long? {
+        return computeNextAntiForgetTrigger(plan = null, settings = settings, nowMs = nowMs)
+    }
+
+    fun computeNextAntiForgetTrigger(plan: ReminderPlan?, settings: AppSettings, nowMs: Long): Long? {
         if (!settings.antiForgetEnabled) return null
-        val intervalMs = settings.antiForgetIntervalMinutes.coerceAtLeast(1) * 60_000L
+        val intervalMs = effectiveAntiForgetIntervalMinutes(plan, settings) * 60_000L
         return nowMs + intervalMs
     }
 }

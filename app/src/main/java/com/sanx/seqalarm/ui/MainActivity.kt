@@ -22,6 +22,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sanx.seqalarm.SeqAlarmApp
 import com.sanx.seqalarm.alarm.PermissionHelper
 import com.sanx.seqalarm.data.AppRepository
+import com.sanx.seqalarm.data.BuiltInTemplates
 import com.sanx.seqalarm.model.ActiveRunState
 import com.sanx.seqalarm.model.AppSettings
 import com.sanx.seqalarm.model.IntervalStep
@@ -106,6 +107,7 @@ class MainActivity : ComponentActivity() {
                             onStart = { scope.launch { controller.startPlan(activePlan.id) } },
                             onPause = { scope.launch { controller.pauseCurrentStep() } },
                             onResume = { scope.launch { controller.resumeCurrentStep() } },
+                            onExtend5m = { scope.launch { controller.extendCurrentStep(5 * 60_000L) } },
                             onSkip = { scope.launch { controller.skipCurrentStep() } },
                             onAcknowledge = { scope.launch { controller.acknowledgeAlarm() } },
                             onContinueNext = { scope.launch { controller.continueNextStep() } },
@@ -181,6 +183,16 @@ class MainActivity : ComponentActivity() {
                             showPlansSheet = false
                             editingPlan = null
                             route = AppRoute.EDITOR
+                        },
+                        onAddFromTemplate = { tpl ->
+                            scope.launch {
+                                val copied = BuiltInTemplates.createUserCopy(tpl)
+                                repository.savePlan(copied)
+                                if (runState.status == RunStatus.COMPLETED) {
+                                    controller.cancelRun()
+                                }
+                                repository.selectPlan(copied.id)
+                            }
                         }
                     )
                 }

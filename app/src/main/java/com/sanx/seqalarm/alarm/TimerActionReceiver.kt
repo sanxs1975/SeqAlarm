@@ -30,6 +30,7 @@ class TimerActionReceiver : BroadcastReceiver() {
                     }
                     ACTION_CONTINUE_NEXT -> app.timerController.continueNextStep()
                     ACTION_CANCEL_RUN -> app.timerController.cancelRun()
+                    ACTION_SNOOZE_5M -> app.timerController.snoozeRinging(5 * 60_000L)
                 }
             } finally {
                 pendingResult.finish()
@@ -42,6 +43,7 @@ class TimerActionReceiver : BroadcastReceiver() {
         const val ACTION_STOP_TEST = "com.sanx.seqalarm.ACTION_STOP_TEST"
         const val ACTION_CONTINUE_NEXT = "com.sanx.seqalarm.ACTION_CONTINUE_NEXT"
         const val ACTION_CANCEL_RUN = "com.sanx.seqalarm.ACTION_CANCEL_RUN"
+        const val ACTION_SNOOZE_5M = "com.sanx.seqalarm.ACTION_SNOOZE_5M"
 
         fun actionPendingIntent(context: Context, action: String, reqCode: Int): PendingIntent {
             val intent = Intent(context, TimerActionReceiver::class.java).apply {

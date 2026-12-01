@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import com.sanx.seqalarm.domain.DurationFormatter
 import com.sanx.seqalarm.model.ActiveRunState
+import com.sanx.seqalarm.model.DismissMode
 import com.sanx.seqalarm.model.ReminderPlan
 import com.sanx.seqalarm.ui.MainActivity
 
@@ -22,7 +23,10 @@ class AlarmScheduler(private val context: Context) {
         totalSteps: Int,
         stepDurationMinutes: Int,
         stepLabel: String,
-        nextStepPreview: String
+        nextStepPreview: String,
+        actionNote: String = "",
+        nextActionNote: String = "",
+        dismissMode: DismissMode = DismissMode.ONE_TAP
     ) {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             action = ACTION_MAIN_ALARM
@@ -32,6 +36,9 @@ class AlarmScheduler(private val context: Context) {
             putExtra(EXTRA_STEP_DURATION_MINUTES, stepDurationMinutes)
             putExtra(EXTRA_STEP_LABEL, stepLabel)
             putExtra(EXTRA_NEXT_PREVIEW, nextStepPreview)
+            putExtra(EXTRA_ACTION_NOTE, actionNote)
+            putExtra(EXTRA_NEXT_ACTION_NOTE, nextActionNote)
+            putExtra(EXTRA_DISMISS_MODE, dismissMode.name)
             putExtra(EXTRA_IS_TEST, false)
         }
         val pi = PendingIntent.getBroadcast(
@@ -62,6 +69,9 @@ class AlarmScheduler(private val context: Context) {
             putExtra(EXTRA_STEP_DURATION_MINUTES, 30)
             putExtra(EXTRA_STEP_LABEL, "锁屏强提醒测试")
             putExtra(EXTRA_NEXT_PREVIEW, "1 小时 · 下一段示例")
+            putExtra(EXTRA_ACTION_NOTE, "确认声音、震动与锁屏全屏弹窗均正常工作")
+            putExtra(EXTRA_NEXT_ACTION_NOTE, "")
+            putExtra(EXTRA_DISMISS_MODE, DismissMode.ONE_TAP.name)
             putExtra(EXTRA_IS_TEST, true)
         }
         val pi = PendingIntent.getBroadcast(
@@ -97,6 +107,9 @@ class AlarmScheduler(private val context: Context) {
             putExtra(EXTRA_STEP_DURATION_MINUTES, step.durationMinutes)
             putExtra(EXTRA_STEP_LABEL, stepLabel)
             putExtra(EXTRA_NEXT_PREVIEW, nextPreview)
+            putExtra(EXTRA_ACTION_NOTE, step.actionNote)
+            putExtra(EXTRA_NEXT_ACTION_NOTE, nextStep?.actionNote.orEmpty())
+            putExtra(EXTRA_DISMISS_MODE, plan.dismissMode.name)
             putExtra(EXTRA_IS_TEST, false)
         }
         context.sendBroadcast(intent)
@@ -115,7 +128,7 @@ class AlarmScheduler(private val context: Context) {
         }
     }
 
-    fun scheduleAntiForget(triggerAtMs: Long) {
+    fun scheduleAntiForget(triggerAtMs: Long, useAlarmClock: Boolean = false) {
         val intent = Intent(context, AntiForgetReceiver::class.java).apply {
             action = ACTION_ANTI_FORGET
         }
@@ -125,6 +138,18 @@ class AlarmScheduler(private val context: Context) {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        if (useAlarmClock) {
+            val showIntent = PendingIntent.getActivity(
+                context,
+                REQ_SHOW_MAIN,
+                Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMs, showIntent), pi)
+            return
+        }
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             alarmManager.canScheduleExactAlarms()
         } else {
@@ -160,6 +185,10 @@ class AlarmScheduler(private val context: Context) {
         const val EXTRA_STEP_DURATION_MINUTES = "extra_step_duration_minutes"
         const val EXTRA_STEP_LABEL = "extra_step_label"
         const val EXTRA_NEXT_PREVIEW = "extra_next_preview"
+        const val EXTRA_ACTION_NOTE = "extra_action_note"
+        const val EXTRA_NEXT_ACTION_NOTE = "extra_next_action_note"
+        const val EXTRA_DISMISS_MODE = "extra_dismiss_mode"
+        const val EXTRA_RING_STARTED_MS = "extra_ring_started_ms"
         const val EXTRA_IS_TEST = "extra_is_test"
 
         private const val REQ_MAIN_ALARM = 101

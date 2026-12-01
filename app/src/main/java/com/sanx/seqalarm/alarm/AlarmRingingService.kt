@@ -32,6 +32,7 @@ class AlarmRingingService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaPlayer: MediaPlayer? = null
     private var rampJob: Job? = null
+    private var timeoutJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -48,6 +49,11 @@ class AlarmRingingService : Service() {
         val stepMinutes = intent?.getIntExtra(AlarmScheduler.EXTRA_STEP_DURATION_MINUTES, 30) ?: 30
         val stepLabel = intent?.getStringExtra(AlarmScheduler.EXTRA_STEP_LABEL).orEmpty()
         val nextPreview = intent?.getStringExtra(AlarmScheduler.EXTRA_NEXT_PREVIEW).orEmpty()
+        val actionNote = intent?.getStringExtra(AlarmScheduler.EXTRA_ACTION_NOTE).orEmpty()
+        val nextActionNote = intent?.getStringExtra(AlarmScheduler.EXTRA_NEXT_ACTION_NOTE).orEmpty()
+        val dismissMode = intent?.getStringExtra(AlarmScheduler.EXTRA_DISMISS_MODE).orEmpty()
+        val ringStartedMs = intent?.getLongExtra(AlarmScheduler.EXTRA_RING_STARTED_MS, 0L)
+            ?.takeIf { it > 0L } ?: System.currentTimeMillis()
         val isTest = intent?.getBooleanExtra(AlarmScheduler.EXTRA_IS_TEST, false) ?: false
 
         acquireWakeLock()
@@ -60,6 +66,10 @@ class AlarmRingingService : Service() {
             putExtra(AlarmScheduler.EXTRA_STEP_DURATION_MINUTES, stepMinutes)
             putExtra(AlarmScheduler.EXTRA_STEP_LABEL, stepLabel)
             putExtra(AlarmScheduler.EXTRA_NEXT_PREVIEW, nextPreview)
+            putExtra(AlarmScheduler.EXTRA_ACTION_NOTE, actionNote)
+            putExtra(AlarmScheduler.EXTRA_NEXT_ACTION_NOTE, nextActionNote)
+            putExtra(AlarmScheduler.EXTRA_DISMISS_MODE, dismissMode)
+            putExtra(AlarmScheduler.EXTRA_RING_STARTED_MS, ringStartedMs)
             putExtra(AlarmScheduler.EXTRA_IS_TEST, isTest)
         }
 
@@ -83,7 +93,7 @@ class AlarmRingingService : Service() {
             "第 ${stepIndex + 1}/$totalSteps 段"
         }
 
-        val notification = NotificationCompat.Builder(this, NotificationChannels.CHANNEL_ALARM)
+        val notificationBuilder = NotificationCompat.Builder(this, NotificationChannels.CHANNEL_ALARM)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("$planName · 到点提醒")
             .setContentText("$stepTitle（$durationText）已结束")
@@ -95,7 +105,17 @@ class AlarmRingingService : Service() {
             .setFullScreenIntent(fullScreenPi, true)
             .setContentIntent(fullScreenPi)
             .addAction(0, "知道了", ackPi)
-            .build()
+
+        if (!isTest) {
+            val snoozePi = TimerActionReceiver.actionPendingIntent(
+                this,
+                TimerActionReceiver.ACTION_SNOOZE_5M,
+                reqCode = 203
+            )
+            notificationBuilder.addAction(0, "延后 5 分钟", snoozePi)
+        }
+
+        val notification = notificationBuilder.build()
 
         startForeground(
             NotificationChannels.NOTIF_ID_ALARM,
@@ -106,7 +126,8 @@ class AlarmRingingService : Service() {
         // Launch full-screen activity directly for Xiaomi/Huawei lockscreen reliability
         runCatching { startActivity(alertIntent) }
 
-        serviceScope.launch {
+        timeoutJob?.cancel()
+        timeoutJob = serviceScope.launch {
             val settings = (application as SeqAlarmApp).repository.getSettingsSnapshot()
             startAudio(
                 ringtoneUri = settings.ringtoneUri,
@@ -116,6 +137,13 @@ class AlarmRingingService : Service() {
             if (settings.vibrateEnabled) {
                 startVibration()
             }
+            val maxRingingMs = settings.maxRingingMinutes.coerceIn(1, 30) * 60_000L
+            delay(maxRingingMs)
+            // Timeout fallback: silence audio/vibration while keeping the notification for user confirmation
+            stopAudio()
+            stopVibration()
+            wakeLock?.let { if (it.isHeld) runCatching { it.release() } }
+            wakeLock = null
         }
 
         return START_NOT_STICKY
@@ -215,6 +243,8 @@ class AlarmRingingService : Service() {
     }
 
     private fun stopAlarmAndSelf() {
+        timeoutJob?.cancel()
+        timeoutJob = null
         stopAudio()
         stopVibration()
         wakeLock?.let { if (it.isHeld) runCatching { it.release() } }
@@ -224,6 +254,8 @@ class AlarmRingingService : Service() {
     }
 
     override fun onDestroy() {
+        timeoutJob?.cancel()
+        timeoutJob = null
         stopAudio()
         stopVibration()
         wakeLock?.let { if (it.isHeld) runCatching { it.release() } }

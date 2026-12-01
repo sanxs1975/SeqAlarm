@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.sanx.seqalarm.domain.DurationFormatter
+import com.sanx.seqalarm.model.DismissMode
 import com.sanx.seqalarm.model.IntervalStep
 import com.sanx.seqalarm.model.ReminderPlan
 import com.sanx.seqalarm.ui.theme.LocalSeqAlarmExtras
@@ -61,6 +62,9 @@ fun PlanEditorScreen(
 ) {
     var planName by remember {
         mutableStateOf(initialPlan?.name ?: "自定义方案")
+    }
+    var dismissMode by remember {
+        mutableStateOf(initialPlan?.dismissMode ?: DismissMode.ONE_TAP)
     }
     val steps = remember {
         mutableStateListOf<IntervalStep>().apply {
@@ -95,7 +99,10 @@ fun PlanEditorScreen(
                                 id = initialPlan?.id ?: UUID.randomUUID().toString(),
                                 name = planName.trim(),
                                 steps = steps.toList(),
-                                updatedAtMs = System.currentTimeMillis()
+                                updatedAtMs = System.currentTimeMillis(),
+                                category = initialPlan?.category ?: "CUSTOM",
+                                dismissMode = dismissMode,
+                                antiForgetIntervalMinutesOverride = initialPlan?.antiForgetIntervalMinutesOverride
                             )
                             onSave(saved)
                         },
@@ -123,7 +130,30 @@ fun PlanEditorScreen(
                 shape = RoundedCornerShape(16.dp)
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "响铃确认模式",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DismissMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = dismissMode == mode,
+                        onClick = { dismissMode = mode },
+                        label = { Text(mode.displayName) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             Text(
                 text = "点击快捷添加一段",
@@ -248,7 +278,20 @@ fun PlanEditorScreen(
                                 onValueChange = { newLabel ->
                                     steps[index] = step.copy(label = newLabel)
                                 },
-                                label = { Text("备注（选填，例如：准备 / 检查）") },
+                                label = { Text("阶段标题（选填，例如：专注刷题）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            OutlinedTextField(
+                                value = step.actionNote,
+                                onValueChange = { newNote ->
+                                    steps[index] = step.copy(actionNote = newNote)
+                                },
+                                label = { Text("行动备注（到点时重点提示，选填）") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)

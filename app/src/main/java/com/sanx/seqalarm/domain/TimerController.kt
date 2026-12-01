@@ -13,7 +13,9 @@ import com.sanx.seqalarm.data.AppRepository
 import com.sanx.seqalarm.model.ActiveRunState
 import com.sanx.seqalarm.model.ReminderPlan
 import com.sanx.seqalarm.model.RunStatus
-import com.sanx.seqalarm.ui.MainActivity
+import com.sanx.seqalarm.widget.SeqAlarmGlanceWidget
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class TimerController(
     private val context: Context,
@@ -21,13 +23,15 @@ class TimerController(
     private val scheduler: AlarmScheduler
 ) {
 
+    private val stateMutex = Mutex()
+
     private val notificationManager: NotificationManager
         get() = context.getSystemService(NotificationManager::class.java)
 
-    suspend fun startPlan(planId: String) {
+    suspend fun startPlan(planId: String) = stateMutex.withLock {
         val plans = repository.getPlansSnapshot()
-        val plan = plans.find { it.id == planId } ?: plans.firstOrNull() ?: return
-        if (plan.steps.isEmpty()) return
+        val plan = plans.find { it.id == planId } ?: plans.firstOrNull() ?: return@withLock
+        if (plan.steps.isEmpty()) return@withLock
 
         stopRingingServiceIfNeeded()
         cancelStatusAndAntiForgetNotifications()
@@ -38,71 +42,116 @@ class TimerController(
         repository.selectPlan(plan.id)
         repository.updateRunState { nextState }
         scheduleAlarmForState(plan, nextState)
+        SeqAlarmGlanceWidget.requestUpdate(context)
     }
 
-    suspend fun pauseCurrentStep() {
+    suspend fun pauseCurrentStep() = stateMutex.withLock {
         val state = repository.getRunStateSnapshot()
-        if (state.status != RunStatus.RUNNING) return
+        if (state.status != RunStatus.RUNNING) return@withLock
         scheduler.cancelMainAlarm()
         val nextState = RunStateMachine.pauseCurrentStep(state, System.currentTimeMillis())
         repository.updateRunState { nextState }
+        SeqAlarmGlanceWidget.requestUpdate(context)
     }
 
-    suspend fun resumeCurrentStep() {
+    suspend fun resumeCurrentStep() = stateMutex.withLock {
         val state = repository.getRunStateSnapshot()
-        if (state.status != RunStatus.PAUSED_MANUAL) return
-        val plan = findPlan(state.planId) ?: return
+        if (state.status != RunStatus.PAUSED_MANUAL) return@withLock
+        val plan = findPlan(state.planId) ?: return@withLock
         val nextState = RunStateMachine.resumeCurrentStep(state, System.currentTimeMillis())
         repository.updateRunState { nextState }
         scheduleAlarmForState(plan, nextState)
+        SeqAlarmGlanceWidget.requestUpdate(context)
+    }
+
+    suspend fun extendCurrentStep(deltaMs: Long) = stateMutex.withLock {
+        val state = repository.getRunStateSnapshot()
+        if (state.status != RunStatus.RUNNING && state.status != RunStatus.PAUSED_MANUAL) return@withLock
+        val plan = findPlan(state.planId) ?: return@withLock
+        val nextState = RunStateMachine.extendCurrentStep(state, deltaMs, System.currentTimeMillis())
+        repository.updateRunState { nextState }
+        if (nextState.status == RunStatus.RUNNING) {
+            scheduleAlarmForState(plan, nextState)
+        }
+        SeqAlarmGlanceWidget.requestUpdate(context)
+    }
+
+    suspend fun snoozeRinging(deltaMs: Long) = stateMutex.withLock {
+        val state = repository.getRunStateSnapshot()
+        if (state.status != RunStatus.RINGING) return@withLock
+        val plan = findPlan(state.planId) ?: return@withLock
+
+        stopRingingServiceIfNeeded()
+        notificationManager.cancel(NotificationChannels.NOTIF_ID_ALARM)
+
+        val nextState = RunStateMachine.snoozeRinging(state, deltaMs, System.currentTimeMillis())
+        repository.updateRunState { nextState }
+        scheduleAlarmForState(plan, nextState)
+        SeqAlarmGlanceWidget.requestUpdate(context)
     }
 
     suspend fun skipCurrentStep() {
-        val state = repository.getRunStateSnapshot()
-        if (state.status != RunStatus.RUNNING && state.status != RunStatus.PAUSED_MANUAL) return
-        scheduler.cancelMainAlarm()
-        acknowledgeAlarm()
+        val canSkip = stateMutex.withLock {
+            val state = repository.getRunStateSnapshot()
+            if (state.status != RunStatus.RUNNING && state.status != RunStatus.PAUSED_MANUAL) {
+                false
+            } else {
+                scheduler.cancelMainAlarm()
+                true
+            }
+        }
+        if (canSkip) {
+            acknowledgeAlarm()
+        }
     }
 
     suspend fun onAlarmTriggered(isTest: Boolean) {
         if (isTest) return
-        repository.updateRunState { state ->
-            RunStateMachine.onAlarmTriggered(state)
+        stateMutex.withLock {
+            val now = System.currentTimeMillis()
+            repository.updateRunState { state ->
+                RunStateMachine.onAlarmTriggered(state, now)
+            }
+            SeqAlarmGlanceWidget.requestUpdate(context)
         }
     }
 
-    suspend fun acknowledgeAlarm() {
+    suspend fun acknowledgeAlarm() = stateMutex.withLock {
         stopRingingServiceIfNeeded()
         notificationManager.cancel(NotificationChannels.NOTIF_ID_ALARM)
 
         val state = repository.getRunStateSnapshot()
-        if (state.status == RunStatus.IDLE || state.status == RunStatus.COMPLETED) return
+        if (state.status == RunStatus.IDLE || state.status == RunStatus.COMPLETED) return@withLock
         val plan = findPlan(state.planId) ?: run {
-            cancelRun()
-            return
+            cancelRunLocked()
+            return@withLock
         }
 
         val now = System.currentTimeMillis()
-        val nextState = RunStateMachine.acknowledgeAlarm(state, plan, now)
-        repository.updateRunState { nextState }
+        var nextState = RunStateMachine.acknowledgeAlarm(state, plan, now)
 
         if (nextState.status == RunStatus.WAITING_CONTINUE) {
             val settings = repository.getSettingsSnapshot()
-            val antiForgetAt = RunStateMachine.computeNextAntiForgetTrigger(settings, now)
+            val antiForgetAt = RunStateMachine.computeNextAntiForgetTrigger(plan, settings, now)
             if (antiForgetAt != null) {
-                scheduler.scheduleAntiForget(antiForgetAt)
+                nextState = nextState.copy(nextAntiForgetAtMs = antiForgetAt)
+                val intervalMin = RunStateMachine.effectiveAntiForgetIntervalMinutes(plan, settings)
+                scheduler.scheduleAntiForget(antiForgetAt, useAlarmClock = intervalMin < 9)
             }
+            repository.updateRunState { nextState }
             postWaitingStatusNotification(plan, nextState)
         } else {
+            repository.updateRunState { nextState }
             scheduler.cancelAntiForget()
             cancelStatusAndAntiForgetNotifications()
         }
+        SeqAlarmGlanceWidget.requestUpdate(context)
     }
 
-    suspend fun continueNextStep() {
+    suspend fun continueNextStep() = stateMutex.withLock {
         val state = repository.getRunStateSnapshot()
-        if (state.status != RunStatus.WAITING_CONTINUE) return
-        val plan = findPlan(state.planId) ?: return
+        if (state.status != RunStatus.WAITING_CONTINUE) return@withLock
+        val plan = findPlan(state.planId) ?: return@withLock
 
         scheduler.cancelAntiForget()
         cancelStatusAndAntiForgetNotifications()
@@ -113,9 +162,99 @@ class TimerController(
         if (nextState.status == RunStatus.RUNNING) {
             scheduleAlarmForState(plan, nextState)
         }
+        SeqAlarmGlanceWidget.requestUpdate(context)
     }
 
-    suspend fun cancelRun() {
+    suspend fun onAntiForgetTriggered() = stateMutex.withLock {
+        val state = repository.getRunStateSnapshot()
+        val settings = repository.getSettingsSnapshot()
+        if (state.status != RunStatus.WAITING_CONTINUE || !settings.antiForgetEnabled) {
+            return@withLock
+        }
+
+        val plan = findPlan(state.planId) ?: return@withLock
+        val nextStep = plan.steps.getOrNull(state.currentStepIndex + 1) ?: return@withLock
+
+        val maxCount = settings.maxAntiForgetCount.coerceAtLeast(1)
+        if (state.antiForgetCount >= maxCount) {
+            postAntiForgetLimitNotification(plan, state, nextStep.durationMinutes, nextStep.label)
+            repository.updateRunState { it.copy(nextAntiForgetAtMs = 0L) }
+            scheduler.cancelAntiForget()
+            SeqAlarmGlanceWidget.requestUpdate(context)
+            return@withLock
+        }
+
+        val now = System.currentTimeMillis()
+        val newCount = state.antiForgetCount + 1
+        val nextAt = RunStateMachine.computeNextAntiForgetTrigger(plan, settings, now)
+        repository.updateRunState {
+            it.copy(
+                antiForgetCount = newCount,
+                nextAntiForgetAtMs = nextAt ?: 0L
+            )
+        }
+
+        val nextDuration = DurationFormatter.formatMinutes(nextStep.durationMinutes)
+        val nextLabel = nextStep.label.ifBlank { "第 ${state.currentStepIndex + 2} 段" }
+        val elapsedMinutes = ((now - state.waitingSinceMs).coerceAtLeast(0L) / 60_000L).toInt()
+
+        postAntiForgetNotification(
+            title = "别忘了继续计时（已暂停 $elapsedMinutes 分钟 · 第 $newCount/$maxCount 次）",
+            text = "「${plan.name}」下一段：$nextDuration · $nextLabel"
+        )
+
+        if (nextAt != null) {
+            val intervalMin = RunStateMachine.effectiveAntiForgetIntervalMinutes(plan, settings)
+            scheduler.scheduleAntiForget(nextAt, useAlarmClock = intervalMin < 9)
+        }
+        SeqAlarmGlanceWidget.requestUpdate(context)
+    }
+
+    suspend fun cancelRun() = stateMutex.withLock {
+        cancelRunLocked()
+    }
+
+    suspend fun restoreAfterBoot() {
+        restoreAfterSystemEvent()
+    }
+
+    suspend fun restoreAfterSystemEvent() = stateMutex.withLock {
+        val state = repository.getRunStateSnapshot()
+        val plan = findPlan(state.planId)
+        val now = System.currentTimeMillis()
+
+        if (plan != null) {
+            when (state.status) {
+                RunStatus.RUNNING -> {
+                    if (state.stepEndTimeMs > now) {
+                        scheduleAlarmForState(plan, state)
+                    } else {
+                        scheduler.triggerImmediateAlarm(plan, state)
+                    }
+                }
+                RunStatus.WAITING_CONTINUE -> {
+                    postWaitingStatusNotification(plan, state)
+                    val settings = repository.getSettingsSnapshot()
+                    if (settings.antiForgetEnabled && state.antiForgetCount < settings.maxAntiForgetCount.coerceAtLeast(1)) {
+                        val intervalMin = RunStateMachine.effectiveAntiForgetIntervalMinutes(plan, settings)
+                        val targetAt = when {
+                            state.nextAntiForgetAtMs > now -> state.nextAntiForgetAtMs
+                            state.nextAntiForgetAtMs in 1L..now -> now + 10_000L
+                            else -> RunStateMachine.computeNextAntiForgetTrigger(plan, settings, now)
+                        }
+                        if (targetAt != null) {
+                            repository.updateRunState { it.copy(nextAntiForgetAtMs = targetAt) }
+                            scheduler.scheduleAntiForget(targetAt, useAlarmClock = intervalMin < 9)
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        SeqAlarmGlanceWidget.requestUpdate(context)
+    }
+
+    private suspend fun cancelRunLocked() {
         stopRingingServiceIfNeeded()
         scheduler.cancelMainAlarm()
         scheduler.cancelAntiForget()
@@ -124,31 +263,7 @@ class TimerController(
 
         val selectedId = repository.getSelectedPlanIdSnapshot()
         repository.updateRunState { RunStateMachine.cancelRun(selectedId) }
-    }
-
-    suspend fun restoreAfterBoot() {
-        val state = repository.getRunStateSnapshot()
-        val plan = findPlan(state.planId) ?: return
-        val now = System.currentTimeMillis()
-
-        when (state.status) {
-            RunStatus.RUNNING -> {
-                if (state.stepEndTimeMs > now) {
-                    scheduleAlarmForState(plan, state)
-                } else {
-                    scheduler.triggerImmediateAlarm(plan, state)
-                }
-            }
-            RunStatus.WAITING_CONTINUE -> {
-                postWaitingStatusNotification(plan, state)
-                val settings = repository.getSettingsSnapshot()
-                val antiForgetAt = RunStateMachine.computeNextAntiForgetTrigger(settings, now)
-                if (antiForgetAt != null) {
-                    scheduler.scheduleAntiForget(antiForgetAt)
-                }
-            }
-            else -> Unit
-        }
+        SeqAlarmGlanceWidget.requestUpdate(context)
     }
 
     private suspend fun findPlan(planId: String): ReminderPlan? {
@@ -173,7 +288,10 @@ class TimerController(
             totalSteps = plan.steps.size,
             stepDurationMinutes = step.durationMinutes,
             stepLabel = stepLabel,
-            nextStepPreview = nextPreview
+            nextStepPreview = nextPreview,
+            actionNote = step.actionNote,
+            nextActionNote = nextStep?.actionNote.orEmpty(),
+            dismissMode = plan.dismissMode
         )
     }
 
@@ -207,6 +325,51 @@ class TimerController(
 
         runCatching {
             notificationManager.notify(NotificationChannels.NOTIF_ID_STATUS, notification)
+        }
+    }
+
+    private fun postAntiForgetLimitNotification(
+        plan: ReminderPlan,
+        state: ActiveRunState,
+        nextDurationMinutes: Int,
+        nextStepLabel: String
+    ) {
+        val nextDuration = DurationFormatter.formatMinutes(nextDurationMinutes)
+        val nextLabel = nextStepLabel.ifBlank { "第 ${state.currentStepIndex + 2} 段" }
+        postAntiForgetNotification(
+            title = "已达防遗忘提醒上限，流程仍在等待继续",
+            text = "「${plan.name}」下一段：$nextDuration · $nextLabel"
+        )
+    }
+
+    private fun postAntiForgetNotification(title: String, text: String) {
+        val openIntent = TimerActionReceiver.mainActivityPendingIntent(context)
+        val continueIntent = TimerActionReceiver.actionPendingIntent(
+            context,
+            TimerActionReceiver.ACTION_CONTINUE_NEXT,
+            reqCode = 301
+        )
+        val cancelIntent = TimerActionReceiver.actionPendingIntent(
+            context,
+            TimerActionReceiver.ACTION_CANCEL_RUN,
+            reqCode = 302
+        )
+
+        val notification = NotificationCompat.Builder(context, NotificationChannels.CHANNEL_ANTI_FORGET)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .addAction(0, "继续下一段", continueIntent)
+            .addAction(0, "取消本轮", cancelIntent)
+            .build()
+
+        runCatching {
+            notificationManager.notify(NotificationChannels.NOTIF_ID_ANTI_FORGET, notification)
         }
     }
 

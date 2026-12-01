@@ -15,7 +15,7 @@ class BootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 NotificationChannels.ensureCreated(context)
-                app.timerController.restoreAfterBoot()
+                app.timerController.restoreAfterSystemEvent()
             } finally {
                 pendingResult.finish()
             }
