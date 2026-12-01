@@ -1,6 +1,11 @@
 package com.sanx.seqalarm.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -51,8 +56,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +75,9 @@ import com.sanx.seqalarm.model.ReminderPlan
 import com.sanx.seqalarm.model.RunStatus
 import com.sanx.seqalarm.ui.theme.LocalSeqAlarmExtras
 import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun MainScreen(
@@ -152,7 +165,8 @@ fun MainScreen(
                 remainingMs = remainingMs,
                 progress = progress,
                 settings = settings,
-                waitingSinceMs = runState.waitingSinceMs
+                waitingSinceMs = runState.waitingSinceMs,
+                stepEndTimeMs = if (isActivePlanRunning) runState.stepEndTimeMs else 0L
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -320,7 +334,8 @@ private fun HeroTimerCard(
     remainingMs: Long,
     progress: Float,
     settings: AppSettings,
-    waitingSinceMs: Long
+    waitingSinceMs: Long,
+    stepEndTimeMs: Long
 ) {
     val extras = LocalSeqAlarmExtras.current
     val isWaiting = status == RunStatus.WAITING_CONTINUE
@@ -413,36 +428,172 @@ private fun HeroTimerCard(
                 )
             } else {
                 val ringTrack = extras.mutedTrack
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val secondaryColor = MaterialTheme.colorScheme.secondary
                 val ringColor = when (status) {
                     RunStatus.COMPLETED -> extras.successAccent
                     RunStatus.PAUSED_MANUAL -> extras.waitingAccent
-                    else -> MaterialTheme.colorScheme.primary
+                    else -> primaryColor
+                }
+                val ringColorSecondary = when (status) {
+                    RunStatus.COMPLETED -> extras.successAccent
+                    RunStatus.PAUSED_MANUAL -> extras.waitingAccent
+                    else -> secondaryColor
+                }
+
+                val glowAlpha = if (status == RunStatus.RUNNING) {
+                    val pulseTransition = rememberInfiniteTransition(label = "dialGlow")
+                    val animatedGlow by pulseTransition.animateFloat(
+                        initialValue = 0.10f,
+                        targetValue = 0.24f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(1800),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "glowAlpha"
+                    )
+                    animatedGlow
+                } else {
+                    0.08f
                 }
 
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(188.dp)
+                    modifier = Modifier.size(224.dp)
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val center = Offset(cx, cy)
+                        val outerRadius = size.minDimension / 2f - 6.dp.toPx()
+                        val arcRadius = outerRadius - 14.dp.toPx()
+                        val arcTopLeft = Offset(cx - arcRadius, cy - arcRadius)
+                        val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
+                        val sweep = if (status == RunStatus.COMPLETED) 360f else (360f * progress)
+
+                        // 1. Ambient breathing radial halo
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    ringColor.copy(alpha = glowAlpha),
+                                    ringColor.copy(alpha = glowAlpha * 0.35f),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = outerRadius
+                            ),
+                            radius = outerRadius,
+                            center = center
+                        )
+
+                        // 2. 60 precision outer tick marks
+                        val tickCount = 60
+                        for (i in 0 until tickCount) {
+                            val tickProgress = i.toFloat() / tickCount.toFloat()
+                            val isMajor = i % 5 == 0
+                            val tickLen = if (isMajor) 7.dp.toPx() else 3.5.dp.toPx()
+                            val tickWidth = if (isMajor) 2.dp.toPx() else 1.2.dp.toPx()
+                            val angleRad = (-90.0 + i * (360.0 / tickCount)) * (PI / 180.0)
+                            val startR = outerRadius - tickLen
+                            val endR = outerRadius
+                            val start = Offset(
+                                (cx + startR * cos(angleRad)).toFloat(),
+                                (cy + startR * sin(angleRad)).toFloat()
+                            )
+                            val end = Offset(
+                                (cx + endR * cos(angleRad)).toFloat(),
+                                (cy + endR * sin(angleRad)).toFloat()
+                            )
+                            val isLit = (tickProgress * 360f) <= sweep
+                            val tickColor = if (isLit) {
+                                ringColor.copy(alpha = if (isMajor) 0.9f else 0.55f)
+                            } else {
+                                ringTrack.copy(alpha = if (isMajor) 0.85f else 0.45f)
+                            }
+                            drawLine(
+                                color = tickColor,
+                                start = start,
+                                end = end,
+                                strokeWidth = tickWidth,
+                                cap = StrokeCap.Round
+                            )
+                        }
+
+                        // 3. Recessed dial track
                         val strokeWidth = 10.dp.toPx()
                         drawArc(
-                            color = ringTrack,
+                            color = ringTrack.copy(alpha = 0.7f),
                             startAngle = 0f,
                             sweepAngle = 360f,
                             useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
                             style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                         )
-                        val sweep = if (status == RunStatus.COMPLETED) 360f else (360f * progress)
-                        drawArc(
-                            color = ringColor,
-                            startAngle = -90f,
-                            sweepAngle = sweep,
-                            useCenter = false,
-                            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                        )
+
+                        if (sweep > 0f) {
+                            // 4. Soft outer glow arc
+                            drawArc(
+                                color = ringColor.copy(alpha = 0.20f),
+                                startAngle = -90f,
+                                sweepAngle = sweep,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = Stroke(width = 18.dp.toPx(), cap = StrokeCap.Round)
+                            )
+
+                            // 5. Crisp sweep-gradient progress arc rotated -90 deg
+                            val sweepBrush = Brush.sweepGradient(
+                                0.0f to ringColor,
+                                0.55f to ringColorSecondary,
+                                1.0f to ringColor,
+                                center = center
+                            )
+                            withTransform({
+                                rotate(degrees = -90f, pivot = center)
+                            }) {
+                                drawArc(
+                                    brush = sweepBrush,
+                                    startAngle = 0f,
+                                    sweepAngle = sweep,
+                                    useCenter = false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                                )
+                            }
+
+                            // 6. Glowing orbiting tip dot
+                            if (status != RunStatus.COMPLETED) {
+                                val tipAngleRad = (-90.0 + sweep) * (PI / 180.0)
+                                val tipCenter = Offset(
+                                    (cx + arcRadius * cos(tipAngleRad)).toFloat(),
+                                    (cy + arcRadius * sin(tipAngleRad)).toFloat()
+                                )
+                                drawCircle(
+                                    color = ringColor.copy(alpha = 0.35f),
+                                    radius = 10.dp.toPx(),
+                                    center = tipCenter
+                                )
+                                drawCircle(
+                                    color = ringColor,
+                                    radius = 5.5.dp.toPx(),
+                                    center = tipCenter
+                                )
+                                drawCircle(
+                                    color = Color.White,
+                                    radius = 2.5.dp.toPx(),
+                                    center = tipCenter
+                                )
+                            }
+                        }
                     }
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    ) {
                         val displayText = when (status) {
                             RunStatus.COMPLETED -> "已完成"
                             RunStatus.RINGING -> "到点"
@@ -451,9 +602,11 @@ private fun HeroTimerCard(
                         Text(
                             text = displayText,
                             style = MaterialTheme.typography.displayLarge.copy(
-                                fontSize = if (displayText.length >= 7) 40.sp else 48.sp
+                                fontSize = if (displayText.length >= 7) 36.sp else 46.sp
                             ),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         val stepSub = when (status) {
                             RunStatus.COMPLETED -> "随时可再来一轮"
@@ -471,6 +624,36 @@ private fun HeroTimerCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (status == RunStatus.RUNNING && stepEndTimeMs > 0L) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(primaryColor)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "预计 ${DurationFormatter.formatClockTime(stepEndTimeMs)} 响铃",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -507,44 +690,60 @@ private fun PrimaryActionSection(
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("开始本轮提醒", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "开始本轮提醒",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
 
             RunStatus.RUNNING -> {
+                Button(
+                    onClick = onPause,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Icon(Icons.Rounded.Pause, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "暂停计时",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = onPause,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(54.dp),
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Icon(Icons.Rounded.Pause, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("暂停", style = MaterialTheme.typography.labelLarge)
-                    }
                     OutlinedButton(
                         onClick = onSkip,
-                        modifier = Modifier.height(54.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
                         shape = RoundedCornerShape(999.dp)
                     ) {
-                        Icon(Icons.Rounded.SkipNext, contentDescription = null)
+                        Icon(Icons.Rounded.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("提前结束本段")
+                        Text("提前结束本段", maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = onCancelRun,
-                        modifier = Modifier.height(54.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.error
                         )
                     ) {
-                        Icon(Icons.Rounded.Stop, contentDescription = "取消本轮")
+                        Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("取消本轮", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -563,7 +762,12 @@ private fun PrimaryActionSection(
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("恢复计时", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "恢复计时",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     OutlinedButton(
                         onClick = onCancelRun,
@@ -573,7 +777,7 @@ private fun PrimaryActionSection(
                             contentColor = MaterialTheme.colorScheme.error
                         )
                     ) {
-                        Text("取消本轮")
+                        Text("取消本轮", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -592,7 +796,12 @@ private fun PrimaryActionSection(
                 ) {
                     Icon(Icons.Rounded.NotificationsActive, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("知道了（停止响铃并暂停）", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "知道了（停止响铃并暂停）",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
 
@@ -615,7 +824,12 @@ private fun PrimaryActionSection(
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("继续下一段（$nextText）", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "继续下一段（$nextText）",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     OutlinedButton(
                         onClick = onCancelRun,
@@ -625,7 +839,7 @@ private fun PrimaryActionSection(
                             contentColor = MaterialTheme.colorScheme.error
                         )
                     ) {
-                        Text("取消")
+                        Text("取消", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -644,14 +858,19 @@ private fun PrimaryActionSection(
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("再来一轮", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "再来一轮",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     OutlinedButton(
                         onClick = onCancelRun,
                         modifier = Modifier.height(54.dp),
                         shape = RoundedCornerShape(999.dp)
                     ) {
-                        Text("复位")
+                        Text("复位", maxLines = 1, softWrap = false)
                     }
                 }
             }
