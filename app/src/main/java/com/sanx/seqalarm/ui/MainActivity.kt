@@ -19,10 +19,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import com.sanx.seqalarm.SeqAlarmApp
 import com.sanx.seqalarm.alarm.PermissionHelper
 import com.sanx.seqalarm.data.AppRepository
 import com.sanx.seqalarm.data.BuiltInTemplates
+import com.sanx.seqalarm.widget.SeqAlarmGlanceWidget
 import com.sanx.seqalarm.model.ActiveRunState
 import com.sanx.seqalarm.model.AppSettings
 import com.sanx.seqalarm.model.IntervalStep
@@ -197,6 +199,13 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        lifecycleScope.launch {
+            SeqAlarmGlanceWidget.requestUpdate(this@MainActivity)
         }
     }
 

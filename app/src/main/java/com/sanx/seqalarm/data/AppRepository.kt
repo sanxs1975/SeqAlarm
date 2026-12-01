@@ -10,6 +10,7 @@ import com.sanx.seqalarm.model.ActiveRunState
 import com.sanx.seqalarm.model.AppSettings
 import com.sanx.seqalarm.model.IntervalStep
 import com.sanx.seqalarm.model.ReminderPlan
+import com.sanx.seqalarm.widget.SeqAlarmGlanceWidget
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -96,6 +97,7 @@ class AppRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.SELECTED_PLAN_ID] = planId
         }
+        SeqAlarmGlanceWidget.requestUpdate(context)
     }
 
     suspend fun savePlan(plan: ReminderPlan) {
@@ -111,6 +113,7 @@ class AppRepository(private val context: Context) {
             prefs[Keys.PLANS] = json.encodeToString(current)
             prefs[Keys.SELECTED_PLAN_ID] = updated.id
         }
+        SeqAlarmGlanceWidget.requestUpdate(context)
     }
 
     suspend fun deletePlan(planId: String) {
@@ -122,6 +125,7 @@ class AppRepository(private val context: Context) {
                 prefs[Keys.SELECTED_PLAN_ID] = finalPlans.first().id
             }
         }
+        SeqAlarmGlanceWidget.requestUpdate(context)
     }
 
     suspend fun updateRunState(transform: (ActiveRunState) -> ActiveRunState) {

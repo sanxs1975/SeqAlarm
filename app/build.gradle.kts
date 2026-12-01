@@ -15,8 +15,8 @@ android {
         applicationId = "com.sanx.seqalarm"
         minSdk = 31
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.3.0"
+        versionCode = 8
+        versionName = "1.3.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

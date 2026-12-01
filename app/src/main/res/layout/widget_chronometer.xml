@@ -9,7 +9,10 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:countDown="true"
-        android:textColor="?android:attr/textColorPrimary"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center_vertical"
+        android:includeFontPadding="false"
+        android:textColor="@color/widget_chronometer_text"
         android:textSize="26sp"
         android:textStyle="bold" />
 </LinearLayout>

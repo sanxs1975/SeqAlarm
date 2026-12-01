@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_chronometer_text">#F9FAFB</color>
+    <color name="widget_progress_track">#374151</color>
+    <color name="widget_progress_fill">#818CF8</color>
+    <color name="widget_progress_fill_paused">#94A3B8</color>
+</resources>
