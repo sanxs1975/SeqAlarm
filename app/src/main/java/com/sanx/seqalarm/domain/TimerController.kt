@@ -3,6 +3,7 @@ package com.sanx.seqalarm.domain
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.sanx.seqalarm.R
 import com.sanx.seqalarm.alarm.AlarmRingingService
@@ -135,8 +136,7 @@ class TimerController(
             val antiForgetAt = RunStateMachine.computeNextAntiForgetTrigger(plan, settings, now)
             if (antiForgetAt != null) {
                 nextState = nextState.copy(nextAntiForgetAtMs = antiForgetAt)
-                val intervalMin = RunStateMachine.effectiveAntiForgetIntervalMinutes(plan, settings)
-                scheduler.scheduleAntiForget(antiForgetAt, useAlarmClock = intervalMin < 9)
+                scheduler.scheduleAntiForget(antiForgetAt)
             }
             repository.updateRunState { nextState }
             postWaitingStatusNotification(plan, nextState)
@@ -153,6 +153,7 @@ class TimerController(
         if (state.status != RunStatus.WAITING_CONTINUE) return@withLock
         val plan = findPlan(state.planId) ?: return@withLock
 
+        stopRingingServiceIfNeeded()
         scheduler.cancelAntiForget()
         cancelStatusAndAntiForgetNotifications()
 
@@ -204,10 +205,42 @@ class TimerController(
         )
 
         if (nextAt != null) {
-            val intervalMin = RunStateMachine.effectiveAntiForgetIntervalMinutes(plan, settings)
-            scheduler.scheduleAntiForget(nextAt, useAlarmClock = intervalMin < 9)
+            scheduler.scheduleAntiForget(nextAt)
         }
         SeqAlarmGlanceWidget.requestUpdate(context)
+    }
+
+    suspend fun syncAntiForgetWithSettings() = stateMutex.withLock {
+        val state = repository.getRunStateSnapshot()
+        if (state.status != RunStatus.WAITING_CONTINUE) return@withLock
+
+        val settings = repository.getSettingsSnapshot()
+        if (!settings.antiForgetEnabled) {
+            scheduler.cancelAntiForget()
+            notificationManager.cancel(NotificationChannels.NOTIF_ID_ANTI_FORGET)
+            repository.updateRunState { it.copy(nextAntiForgetAtMs = 0L) }
+            SeqAlarmGlanceWidget.requestUpdate(context)
+            return@withLock
+        }
+
+        val plan = findPlan(state.planId) ?: return@withLock
+        val maxCount = settings.maxAntiForgetCount.coerceAtLeast(1)
+        if (state.antiForgetCount >= maxCount) {
+            scheduler.cancelAntiForget()
+            repository.updateRunState { it.copy(nextAntiForgetAtMs = 0L) }
+        } else {
+            val nextAt = RunStateMachine.computeNextAntiForgetTrigger(plan, settings, System.currentTimeMillis())
+            if (nextAt != null) {
+                repository.updateRunState { it.copy(nextAntiForgetAtMs = nextAt) }
+                scheduler.scheduleAntiForget(nextAt)
+            }
+        }
+        SeqAlarmGlanceWidget.requestUpdate(context)
+    }
+
+    suspend fun silenceAntiForgetRinging() = stateMutex.withLock {
+        stopRingingServiceIfNeeded()
+        notificationManager.cancel(NotificationChannels.NOTIF_ID_ANTI_FORGET)
     }
 
     suspend fun cancelRun() = stateMutex.withLock {
@@ -236,7 +269,6 @@ class TimerController(
                     postWaitingStatusNotification(plan, state)
                     val settings = repository.getSettingsSnapshot()
                     if (settings.antiForgetEnabled && state.antiForgetCount < settings.maxAntiForgetCount.coerceAtLeast(1)) {
-                        val intervalMin = RunStateMachine.effectiveAntiForgetIntervalMinutes(plan, settings)
                         val targetAt = when {
                             state.nextAntiForgetAtMs > now -> state.nextAntiForgetAtMs
                             state.nextAntiForgetAtMs in 1L..now -> now + 10_000L
@@ -244,7 +276,7 @@ class TimerController(
                         }
                         if (targetAt != null) {
                             repository.updateRunState { it.copy(nextAntiForgetAtMs = targetAt) }
-                            scheduler.scheduleAntiForget(targetAt, useAlarmClock = intervalMin < 9)
+                            scheduler.scheduleAntiForget(targetAt)
                         }
                     }
                 }
@@ -343,7 +375,18 @@ class TimerController(
     }
 
     private fun postAntiForgetNotification(title: String, text: String) {
-        val openIntent = TimerActionReceiver.mainActivityPendingIntent(context)
+        val serviceIntent = Intent(context, AlarmRingingService::class.java).apply {
+            putExtra(AlarmScheduler.EXTRA_IS_ANTI_FORGET, true)
+            putExtra(AlarmScheduler.EXTRA_ANTI_FORGET_TITLE, title)
+            putExtra(AlarmScheduler.EXTRA_ANTI_FORGET_TEXT, text)
+        }
+        val startedService = runCatching {
+            context.startForegroundService(serviceIntent)
+            true
+        }.getOrDefault(false)
+        if (startedService) return
+
+        val openIntent = TimerActionReceiver.mainActivityPendingIntent(context, silenceAntiForget = true)
         val continueIntent = TimerActionReceiver.actionPendingIntent(
             context,
             TimerActionReceiver.ACTION_CONTINUE_NEXT,
@@ -362,6 +405,7 @@ class TimerController(
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(false)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .addAction(0, "继续下一段", continueIntent)
@@ -369,7 +413,25 @@ class TimerController(
             .build()
 
         runCatching {
+            // Cancel prior notification so OEM ROMs treat this as a fresh high-priority alert
+            notificationManager.cancel(NotificationChannels.NOTIF_ID_ANTI_FORGET)
             notificationManager.notify(NotificationChannels.NOTIF_ID_ANTI_FORGET, notification)
+        }
+        wakeScreenBriefly()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeScreenBriefly() {
+        runCatching {
+            val pm = context.getSystemService(PowerManager::class.java) ?: return
+            if (!pm.isInteractive) {
+                val screenLock = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "seqalarm:antiforget_screen"
+                )
+                screenLock.setReferenceCounted(false)
+                screenLock.acquire(5_000L)
+            }
         }
     }
 

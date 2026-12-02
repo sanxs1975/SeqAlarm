@@ -31,6 +31,7 @@ class TimerActionReceiver : BroadcastReceiver() {
                     ACTION_CONTINUE_NEXT -> app.timerController.continueNextStep()
                     ACTION_CANCEL_RUN -> app.timerController.cancelRun()
                     ACTION_SNOOZE_5M -> app.timerController.snoozeRinging(5 * 60_000L)
+                    ACTION_SILENCE_ANTI_FORGET -> app.timerController.silenceAntiForgetRinging()
                 }
             } finally {
                 pendingResult.finish()
@@ -44,6 +45,7 @@ class TimerActionReceiver : BroadcastReceiver() {
         const val ACTION_CONTINUE_NEXT = "com.sanx.seqalarm.ACTION_CONTINUE_NEXT"
         const val ACTION_CANCEL_RUN = "com.sanx.seqalarm.ACTION_CANCEL_RUN"
         const val ACTION_SNOOZE_5M = "com.sanx.seqalarm.ACTION_SNOOZE_5M"
+        const val ACTION_SILENCE_ANTI_FORGET = "com.sanx.seqalarm.ACTION_SILENCE_ANTI_FORGET"
 
         fun actionPendingIntent(context: Context, action: String, reqCode: Int): PendingIntent {
             val intent = Intent(context, TimerActionReceiver::class.java).apply {
@@ -57,13 +59,19 @@ class TimerActionReceiver : BroadcastReceiver() {
             )
         }
 
-        fun mainActivityPendingIntent(context: Context): PendingIntent {
+        fun mainActivityPendingIntent(
+            context: Context,
+            silenceAntiForget: Boolean = false
+        ): PendingIntent {
             val intent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (silenceAntiForget) {
+                    putExtra(AlarmScheduler.EXTRA_SILENCE_ANTI_FORGET, true)
+                }
             }
             return PendingIntent.getActivity(
                 context,
-                300,
+                if (silenceAntiForget) 304 else 300,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )

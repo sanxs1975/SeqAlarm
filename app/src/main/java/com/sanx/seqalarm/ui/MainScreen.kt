@@ -167,6 +167,8 @@ fun MainScreen(
                 progress = progress,
                 settings = settings,
                 waitingSinceMs = runState.waitingSinceMs,
+                nextAntiForgetAtMs = runState.nextAntiForgetAtMs,
+                antiForgetCount = runState.antiForgetCount,
                 stepEndTimeMs = if (isActivePlanRunning) runState.stepEndTimeMs else 0L
             )
 
@@ -337,6 +339,8 @@ private fun HeroTimerCard(
     progress: Float,
     settings: AppSettings,
     waitingSinceMs: Long,
+    nextAntiForgetAtMs: Long,
+    antiForgetCount: Int,
     stepEndTimeMs: Long
 ) {
     val extras = LocalSeqAlarmExtras.current
@@ -430,9 +434,18 @@ private fun HeroTimerCard(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 val effectiveIntervalMin = plan.antiForgetIntervalMinutesOverride ?: settings.antiForgetIntervalMinutes
+                val maxCount = settings.maxAntiForgetCount.coerceAtLeast(1)
                 val antiForgetText = if (settings.antiForgetEnabled) {
-                    val since = if (waitingSinceMs > 0) "（${DurationFormatter.formatClockTime(waitingSinceMs)} 起）" else ""
-                    "防遗忘已开启：每 $effectiveIntervalMin 分钟提醒$since"
+                    when {
+                        antiForgetCount >= maxCount ->
+                            "防遗忘已达上限（已提醒 $antiForgetCount/$maxCount 次）"
+                        nextAntiForgetAtMs > 0L ->
+                            "防遗忘已开启：每 $effectiveIntervalMin 分钟 · 下次 ${DurationFormatter.formatClockTime(nextAntiForgetAtMs)}（已提醒 $antiForgetCount/$maxCount 次）"
+                        else -> {
+                            val since = if (waitingSinceMs > 0) "（${DurationFormatter.formatClockTime(waitingSinceMs)} 起）" else ""
+                            "防遗忘已开启：每 $effectiveIntervalMin 分钟提醒$since"
+                        }
+                    }
                 } else {
                     "防遗忘已关闭：将保持静默等待"
                 }

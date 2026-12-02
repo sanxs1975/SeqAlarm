@@ -9,7 +9,8 @@ import android.media.RingtoneManager
 
 object NotificationChannels {
     const val CHANNEL_ALARM = "alarm_ringing_v1"
-    const val CHANNEL_ANTI_FORGET = "anti_forget_v1"
+    const val CHANNEL_ANTI_FORGET = "anti_forget_v2"
+    private const val LEGACY_CHANNEL_ANTI_FORGET = "anti_forget_v1"
     const val CHANNEL_STATUS = "timer_status_v1"
 
     const val NOTIF_ID_ALARM = 1001
@@ -18,6 +19,7 @@ object NotificationChannels {
 
     fun ensureCreated(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ANTI_FORGET) }
 
         val alarmChannel = NotificationChannel(
             CHANNEL_ALARM,
@@ -41,9 +43,10 @@ object NotificationChannels {
         ).apply {
             description = "点击「知道了」暂停后，若长时间未点「继续」则定期提醒"
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setBypassDnd(true)
             enableLights(true)
             enableVibration(true)
-            vibrationPattern = longArrayOf(0, 300, 160, 300)
+            vibrationPattern = longArrayOf(0, 400, 180, 400, 180, 400)
             setSound(
                 antiForgetSound,
                 AudioAttributes.Builder()

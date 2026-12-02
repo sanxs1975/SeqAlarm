@@ -1,5 +1,6 @@
 package com.sanx.seqalarm.alarm
 
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
@@ -40,6 +41,11 @@ class AlarmRingingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopAlarmAndSelf()
+            return START_NOT_STICKY
+        }
+
+        if (intent?.getBooleanExtra(AlarmScheduler.EXTRA_IS_ANTI_FORGET, false) == true) {
+            startAntiForgetAlert(intent)
             return START_NOT_STICKY
         }
 
@@ -147,6 +153,113 @@ class AlarmRingingService : Service() {
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun startAntiForgetAlert(intent: Intent) {
+        val title = intent.getStringExtra(AlarmScheduler.EXTRA_ANTI_FORGET_TITLE)
+            .orEmpty()
+            .ifBlank { "别忘了继续计时" }
+        val text = intent.getStringExtra(AlarmScheduler.EXTRA_ANTI_FORGET_TEXT).orEmpty()
+
+        acquireWakeLock()
+        wakeScreenBriefly()
+
+        val openIntent = TimerActionReceiver.mainActivityPendingIntent(this, silenceAntiForget = true)
+        val continueIntent = TimerActionReceiver.actionPendingIntent(
+            this,
+            TimerActionReceiver.ACTION_CONTINUE_NEXT,
+            reqCode = 301
+        )
+        val silenceIntent = TimerActionReceiver.actionPendingIntent(
+            this,
+            TimerActionReceiver.ACTION_SILENCE_ANTI_FORGET,
+            reqCode = 303
+        )
+        val cancelIntent = TimerActionReceiver.actionPendingIntent(
+            this,
+            TimerActionReceiver.ACTION_CANCEL_RUN,
+            reqCode = 302
+        )
+
+        val notification = NotificationCompat.Builder(this, NotificationChannels.CHANNEL_ALARM)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(openIntent)
+            .addAction(0, "继续下一段", continueIntent)
+            .addAction(0, "停止响铃", silenceIntent)
+            .addAction(0, "取消本轮", cancelIntent)
+            .build()
+
+        startForeground(
+            NotificationChannels.NOTIF_ID_ANTI_FORGET,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        )
+
+        timeoutJob?.cancel()
+        timeoutJob = serviceScope.launch {
+            val settings = (application as SeqAlarmApp).repository.getSettingsSnapshot()
+            startAudio(
+                ringtoneUri = settings.ringtoneUri,
+                targetVolume = (settings.volumePercent.coerceIn(20, 100) / 100f),
+                rampUp = settings.rampUpVolume
+            )
+            if (settings.vibrateEnabled) {
+                startVibration()
+            }
+            delay(60_000L)
+
+            stopAudio()
+            stopVibration()
+            wakeLock?.let { if (it.isHeld) runCatching { it.release() } }
+            wakeLock = null
+
+            val followUpNotification = NotificationCompat.Builder(
+                this@AlarmRingingService,
+                NotificationChannels.CHANNEL_ANTI_FORGET
+            )
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setSilent(true)
+                .setOngoing(false)
+                .setAutoCancel(true)
+                .setContentIntent(openIntent)
+                .addAction(0, "继续下一段", continueIntent)
+                .addAction(0, "取消本轮", cancelIntent)
+                .build()
+
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            runCatching {
+                getSystemService(NotificationManager::class.java)
+                    ?.notify(NotificationChannels.NOTIF_ID_ANTI_FORGET, followUpNotification)
+            }
+            stopSelf()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeScreenBriefly() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            if (!pm.isInteractive) {
+                val screenLock = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "seqalarm:antiforget_screen"
+                )
+                screenLock.setReferenceCounted(false)
+                screenLock.acquire(5_000L)
+            }
+        }
     }
 
     private fun acquireWakeLock() {

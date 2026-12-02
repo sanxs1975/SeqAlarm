@@ -128,7 +128,7 @@ class AlarmScheduler(private val context: Context) {
         }
     }
 
-    fun scheduleAntiForget(triggerAtMs: Long, useAlarmClock: Boolean = false) {
+    fun scheduleAntiForget(triggerAtMs: Long) {
         val intent = Intent(context, AntiForgetReceiver::class.java).apply {
             action = ACTION_ANTI_FORGET
         }
@@ -138,18 +138,20 @@ class AlarmScheduler(private val context: Context) {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        if (useAlarmClock) {
-            val showIntent = PendingIntent.getActivity(
-                context,
-                REQ_SHOW_MAIN,
-                Intent(context, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+        val showIntent = PendingIntent.getActivity(
+            context,
+            REQ_SHOW_MAIN,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val scheduledAsAlarmClock = runCatching {
             alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMs, showIntent), pi)
-            return
-        }
+            true
+        }.getOrDefault(false)
+        if (scheduledAsAlarmClock) return
+
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             alarmManager.canScheduleExactAlarms()
         } else {
@@ -190,6 +192,10 @@ class AlarmScheduler(private val context: Context) {
         const val EXTRA_DISMISS_MODE = "extra_dismiss_mode"
         const val EXTRA_RING_STARTED_MS = "extra_ring_started_ms"
         const val EXTRA_IS_TEST = "extra_is_test"
+        const val EXTRA_IS_ANTI_FORGET = "extra_is_anti_forget"
+        const val EXTRA_ANTI_FORGET_TITLE = "extra_anti_forget_title"
+        const val EXTRA_ANTI_FORGET_TEXT = "extra_anti_forget_text"
+        const val EXTRA_SILENCE_ANTI_FORGET = "extra_silence_anti_forget"
 
         private const val REQ_MAIN_ALARM = 101
         private const val REQ_ANTI_FORGET = 102

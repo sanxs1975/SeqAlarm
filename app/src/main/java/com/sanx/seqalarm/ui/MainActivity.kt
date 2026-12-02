@@ -1,6 +1,7 @@
 package com.sanx.seqalarm.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +22,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.sanx.seqalarm.SeqAlarmApp
+import com.sanx.seqalarm.alarm.AlarmScheduler
 import com.sanx.seqalarm.alarm.PermissionHelper
 import com.sanx.seqalarm.data.AppRepository
 import com.sanx.seqalarm.data.BuiltInTemplates
@@ -50,6 +52,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
+        handleIncomingIntent(intent)
 
         val app = application as SeqAlarmApp
         val repository = app.repository
@@ -134,7 +137,10 @@ class MainActivity : ComponentActivity() {
                         SettingsScreen(
                             settings = settings,
                             onUpdateSettings = { transform ->
-                                scope.launch { repository.updateSettings(transform) }
+                                scope.launch {
+                                    repository.updateSettings(transform)
+                                    controller.syncAntiForgetWithSettings()
+                                }
                             },
                             onScheduleTestAlarm = { scheduler.scheduleTestAlarm() },
                             onRequestPostNotification = { requestNotificationPermissionIfNeeded() },
@@ -202,10 +208,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
     override fun onStop() {
         super.onStop()
         lifecycleScope.launch {
             SeqAlarmGlanceWidget.requestUpdate(this@MainActivity)
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(AlarmScheduler.EXTRA_SILENCE_ANTI_FORGET, false) == true) {
+            intent.removeExtra(AlarmScheduler.EXTRA_SILENCE_ANTI_FORGET)
+            lifecycleScope.launch {
+                (application as SeqAlarmApp).timerController.silenceAntiForgetRinging()
+            }
         }
     }
 
